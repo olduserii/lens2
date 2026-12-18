@@ -1,0 +1,61 @@
+name: Build Lens unsigned IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Источник Lens 3.0"
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - zip
+          - project
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare project
+        env:
+          LENS_SOURCE: ${{ inputs.source || 'auto' }}
+        run: |
+          set -euo pipefail
+          if [[ "$LENS_SOURCE" == project || ( "$LENS_SOURCE" == auto && -s Lens/Session.swift && -s Lens.xcodeproj/project.pbxproj ) ]]; then
+            dir=.
+          else
+            test -s Lens-source.zip
+            dir="$(mktemp -d "$RUNNER_TEMP/lens.XXXXXX")"
+            unzip -q Lens-source.zip -d "$dir"
+          fi
+          test -s "$dir/Lens.xcodeproj/project.pbxproj"
+          test -s "$dir/Lens/Session.swift" || { echo "::error::Lens 3.0 required. Check the source selection."; exit 1; }
+          echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
+          grep 'MARKETING_VERSION' "$dir/Lens/App.xcconfig" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test tab persistence and migration
+        run: |
+          cd "$PROJECT_DIR"
+          swiftc Lens/Documents.swift Lens/Preferences.swift Lens/Session.swift tests/SessionTest.swift -o "$RUNNER_TEMP/lens-session"
+          "$RUNNER_TEMP/lens-session"
+          swiftc Lens/Documents.swift Lens/Preferences.swift Lens/Session.swift tests/PreferencesTest.swift -o "$RUNNER_TEMP/lens-prefs"
+          "$RUNNER_TEMP/lens-prefs"
+      - name: Build and verify IPA
+        run: |
+          cd "$PROJECT_DIR"
+          bash scripts/ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lens-unsigned
+          path: ${{ env.PROJECT_DIR }}/dist/Lens-unsigned.ipa*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
